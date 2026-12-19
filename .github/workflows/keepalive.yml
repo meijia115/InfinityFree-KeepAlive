@@ -1,0 +1,136 @@
+name: InfinityFree KeepAlive
+
+on:
+  schedule:
+    # 每天 UTC 时间 04:23 运行一次（北京时间 12:23）
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Playwright, Chromium & Nodemailer
+        run: |
+          npm init -y
+          npm install playwright nodemailer
+          npx playwright install chromium
+
+      - name: Visit site, log result & send email
+        env:
+          TARGET_URL: "https://你的域名/"
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+        run: |
+          node -e '
+            const { chromium } = require("playwright");
+            const nodemailer = require("nodemailer");
+            const fs = require("fs");
+
+            (async () => {
+              const targetUrl = process.env.TARGET_URL;
+              const staySeconds = Math.floor(Math.random() * (300 - 30 + 1)) + 30;
+              const startTime = new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
+
+              let status = "成功";
+              let title = "无";
+              let errorMsg = "";
+
+              const browser = await chromium.launch({ headless: true });
+              try {
+                const context = await browser.newContext({
+                  userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                });
+                const page = await context.newPage();
+
+                await page.goto(targetUrl, { waitUntil: "networkidle", timeout: 60000 });
+                await page.waitForTimeout(5000);
+                title = (await page.title()).replace(/[\r\n|]/g, " ").trim() || "空白标题";
+
+                await page.waitForTimeout(Math.floor(staySeconds * 500));
+                await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight / 3));
+                await page.waitForTimeout(Math.ceil(staySeconds * 500));
+              } catch (err) {
+                status = "失败";
+                errorMsg = String(err.message || err).replace(/[\r\n|]/g, " ").slice(0, 150);
+              } finally {
+                await browser.close();
+              }
+
+              // 1. 追加写入 KEEPALIVE_LOG.md
+              const logFile = "KEEPALIVE_LOG.md";
+              if (!fs.existsSync(logFile)) {
+                fs.writeFileSync(
+                  logFile,
+                  "# InfinityFree 访问保活日志\n\n| 时间 (北京时间) | 状态 | 停留(秒) | 页面标题 / 错误信息 |\n| :--- | :--- | :--- | :--- |\n",
+                  "utf8"
+                );
+              }
+              const detail = status === "成功" ? title : errorMsg;
+              const row = `| ${startTime} | ${status} | ${staySeconds} | ${detail} |\n`;
+              fs.appendFileSync(logFile, row, "utf8");
+              console.log("Logged:", row.trim());
+
+              // 2. 发送 QQ 邮箱 SMTP HTML 通知
+              if (process.env.SMTP_USER && process.env.SMTP_PASS && process.env.MAIL_TO) {
+                const isOk = status === "成功";
+                const badgeColor = isOk ? "#16a34a" : "#dc2626";
+                const transporter = nodemailer.createTransport({
+                  host: "smtp.qq.com",
+                  port: 465,
+                  secure: true,
+                  auth: {
+                    user: process.env.SMTP_USER,
+                    pass: process.env.SMTP_PASS
+                  }
+                });
+
+                const html = `
+                  <div style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 520px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 10px; overflow: hidden;">
+                    <div style="background: ${badgeColor}; color: #fff; padding: 14px 18px; font-size: 16px; font-weight: bold;">
+                      InfinityFree 保活任务：${status}
+                    </div>
+                    <div style="padding: 16px 18px; color: #1f2937; font-size: 14px; line-height: 1.7;">
+                      <p style="margin: 0 0 8px;"><strong>目标站点：</strong>${targetUrl}</p>
+                      <p style="margin: 0 0 8px;"><strong>执行时间：</strong>${startTime} (UTC+8)</p>
+                      <p style="margin: 0 0 8px;"><strong>停留时长：</strong>${staySeconds} 秒</p>
+                      <p style="margin: 0;"><strong>${isOk ? "页面标题" : "错误信息"}：</strong>${detail}</p>
+                    </div>
+                  </div>
+                `;
+
+                try {
+                  await transporter.sendMail({
+                    from: `"InfinityFree KeepAlive" <${process.env.SMTP_USER}>`,
+                    to: process.env.MAIL_TO,
+                    subject: `[${status}] InfinityFree 每日保活通知 (${startTime.split(" ")[0]})`,
+                    html
+                  });
+                  console.log("Email notification sent.");
+                } catch (mailErr) {
+                  console.error("Failed to send email:", mailErr.message || mailErr);
+                }
+              } else {
+                console.log("SMTP secrets not fully set, skipping email.");
+              }
+            })();
+          '
+
+      - name: Commit and push log
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add KEEPALIVE_LOG.md
+          git diff --cached --quiet || (git commit -m "chore: update keepalive log [skip ci]" && git push)
