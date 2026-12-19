@@ -29,7 +29,9 @@ jobs:
 
       - name: Visit site, log result & send email
         env:
-          TARGET_URL: "https://你的域名/"
+          TARGET_URL: ${{ secrets.TARGET_URL }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
@@ -83,14 +85,16 @@ jobs:
               fs.appendFileSync(logFile, row, "utf8");
               console.log("Logged:", row.trim());
 
-              // 2. 发送 QQ 邮箱 SMTP HTML 通知
-              if (process.env.SMTP_USER && process.env.SMTP_PASS && process.env.MAIL_TO) {
+              // 2. 发送 SMTP HTML 通知
+              const smtpHost = process.env.SMTP_HOST;
+              const smtpPort = parseInt(process.env.SMTP_PORT || "465", 10);
+              if (smtpHost && process.env.SMTP_USER && process.env.SMTP_PASS && process.env.MAIL_TO) {
                 const isOk = status === "成功";
                 const badgeColor = isOk ? "#16a34a" : "#dc2626";
                 const transporter = nodemailer.createTransport({
-                  host: "smtp.qq.com",
-                  port: 465,
-                  secure: true,
+                  host: smtpHost,
+                  port: smtpPort,
+                  secure: smtpPort === 465,
                   auth: {
                     user: process.env.SMTP_USER,
                     pass: process.env.SMTP_PASS
